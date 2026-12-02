@@ -50,7 +50,8 @@ uses
   VagonTMC in 'VagonTMC.pas' {fmVagonTMC},
   VagonTMCAdd in 'VagonTMCAdd.pas' {fmVagonTMCAdd},
   VagonNSI in 'VagonNSI.pas' {fmVagonNSI},
-  VagonTech in 'VagonTech.pas' {fmVagonTech};
+  VagonTech in 'VagonTech.pas' {fmVagonTech},
+  VagonRun in 'VagonRun.pas' {fmVagonRun};
 
 {$R *.RES} {$R Lis2.RES}
 exports CreateWndDictionary;
@@ -98,6 +99,7 @@ exports CreateWndVagonTMC;
 exports CreateWndVagonTMCAdd;
 exports CreateWndVagonNSI;
 exports CreateWndVagonTech;
+exports CreateWndVagonRun;
 
 begin
 end.

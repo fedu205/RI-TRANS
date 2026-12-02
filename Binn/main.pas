@@ -271,6 +271,7 @@ type
     dxBarButton103: TdxBarButton;
     dxBarButton122: TdxBarButton;
     dxBarButton126: TdxBarButton;
+    dxBarButton130: TdxBarButton;
     procedure dxBarButton61Click(Sender: TObject);
     procedure dxBarButton58Click(Sender: TObject);
     procedure dxBarSubItem15Popup(Sender: TObject);
@@ -386,6 +387,7 @@ type
     procedure dxBarButton100Click(Sender: TObject);
     procedure dxBarButton102Click(Sender: TObject);
     procedure dxBarButton126Click(Sender: TObject);
+    procedure dxBarButton130Click(Sender: TObject);
   private
     Reg: TRegistry;
     procedure DisplayHint(Sender:TObject);
@@ -1045,6 +1047,20 @@ end;
 
 
 
+
+procedure TfmMain.dxBarButton130Click(Sender: TObject);
+type
+  TFunc = function(AHandle: THandle; usr_pwd: PUser_pwd) : variant;
+var
+  FEtran : TFunc;
+  handle : THandle;
+       v : variant;
+begin
+  handle := LoadLibrary('Dictionary.dll');
+  @FEtran := GetProcAddress(handle, 'CreateWndVagonRun');
+  v := FEtran(Application.Handle, usr_pwd);
+  FreeLibrary(handle);
+end;
 
 procedure TfmMain.dxBarButton131Click(Sender: TObject);
 begin

@@ -33,11 +33,14 @@ type
     procedure Execute; override;
     function GetError(): string; // Получит ошибки
 
+    function LoadDisl(): boolean;
     function CreatePeriod(): boolean;
     function LoadPeriod(): boolean;
     function LoadPeriodCheck(): boolean;
     function LoadDocument(): boolean;
     function LoadNSI(): boolean;
+    function LoadRun(): boolean;
+    function LoadFactTrack(): boolean;
     function SendInvoice(): boolean;
     function RejectECP(): boolean;
     function GetEtran(ip: string; login: string; password: string; var send_xml: WideString): Boolean;
@@ -118,6 +121,19 @@ begin
     if Terminated then Break;
 
 
+    res := LoadFactTrack();
+    if Terminated then Break;
+
+
+
+//    res := LoadDisl();
+    res := LoadRun();
+    if Terminated then Break;
+
+
+//    res := LoadNSI();
+//    if Terminated then Break;
+
     //////////////////////////////////////////
 //    Fstatus_str := '04. Откат накладных...';
 //    Synchronize(SetStatus);
@@ -178,6 +194,138 @@ begin
   CoUninitialize;
 end;
 
+function TThreadEtran2.LoadDisl(): boolean;
+var         connect_etran, connect_lis : TADOConnection;
+           send_xml : WideString;
+sp_etran_disl_modify : TADOStoredProc;
+sp_fact_etran_stat  : TADOStoredProc;
+          Q, Q2, Q3 : TADOQuery;
+                res : boolean;
+                cnt : integer;
+begin
+  res := True;
+  try
+    try
+      MonitorInsert(RGB(255, 250, 229), 'Загрузка дислокации...', 'Загрузка дислокации');
+
+      connect_etran := TADOConnection.Create(nil);
+      connect_etran.ConnectionString := Fconnect_str;
+      connect_etran.LoginPrompt    := False;
+      connect_etran.KeepConnection := False;
+
+      connect_lis := TADOConnection.Create(nil);
+      connect_lis.ConnectionString := 'Persist Security Info=True;Provider=SQLOLEDB.1;User ID=sa;Password=14remTTetran;Initial Catalog=Lis1;Data Source=10.244.252.10;';
+      connect_lis.LoginPrompt    := False;
+      connect_lis.KeepConnection := False;
+
+      Q := TADOQuery.Create(nil);
+      Q.Connection := connect_lis;
+      Q.SQL.Add('select x1.* from (');
+      Q.SQL.Add('select	num_vagon, max(date_operation) mdo');
+      Q.SQL.Add('from	fact_track_vagon');
+      Q.SQL.Add('where	node_operation_name is null');
+      Q.SQL.Add('and date_load_etran is null');
+      Q.SQL.Add('and distance_node_end is null');
+      Q.SQL.Add('and file_load_name <> ''этран''');
+      Q.SQL.Add('and datediff(hour, date_operation, getdate()) < 48');
+      Q.SQL.Add('group by num_vagon) x1 left join');
+      Q.SQL.Add('(	select num_vagon, max(date_operation) mdo');
+      Q.SQL.Add('from	fact_track_vagon');
+      Q.SQL.Add('where	num_vagon in (');
+      Q.SQL.Add('select	num_vagon');
+      Q.SQL.Add('from	fact_track_vagon');
+      Q.SQL.Add('where	node_operation_name is null');
+      Q.SQL.Add('and distance_node_end is null');
+      Q.SQL.Add('and file_load_name <> ''этран''');
+      Q.SQL.Add('and datediff(hour, date_operation, getdate()) < 48');
+      Q.SQL.Add('group by num_vagon)');
+      Q.SQL.Add('group by num_vagon) x2 on x1.num_vagon = x2.num_vagon');
+      Q.SQL.Add('where x1.mdo = x2.mdo');
+      Q.SQL.Add('order by 1');
+      Q.Open;
+
+      cnt := Q.RecordCount;
+
+
+      Q2 := TADOQuery.Create(nil);
+      Q2.Connection := connect_etran;
+      Q2.SQL.Add('select top 1 etran_login, etran_password, etran_ip from etran_connect_new where set_load = 1');
+      Q2.Open;
+
+
+
+      MonitorUpdate(RGB(229, 255, 232));
+      Fcnt_load_docs := Q.RecordCount;
+
+      while not Q.Eof do begin
+
+        Fstatus_str :=  'Загрузка дислокации: ' + #10 +
+                        'Обработано документов ' + IntToStr(Q.RecNo) + ' из ' + IntToStr(Q.RecordCount) + '...';
+        Synchronize(SetStatus);
+
+        send_xml := '';
+        send_xml := send_xml + '<GetInform>';
+        send_xml := send_xml + '	<ns0:getReferenceSPV4664 xmlns:ns0="http://service.siw.pktbcki.rzd/">';
+        send_xml := send_xml + '		<ns0:ReferenceSPV4664Request>';
+        send_xml := send_xml + '			<idUser>0</idUser>';
+        send_xml := send_xml + '			<vagons>';
+        send_xml := send_xml + '			  <vagon>' + Q.FieldByName('num_vagon').AsString + '</vagon>';
+        send_xml := send_xml + '			</vagons>';
+        send_xml := send_xml + '		</ns0:ReferenceSPV4664Request>';
+        send_xml := send_xml + '	</ns0:getReferenceSPV4664>';
+        send_xml := send_xml + '</GetInform>';
+
+
+
+        GetEtran(Q2.FieldByName('etran_ip').AsString,
+                                Q2.FieldByName('etran_login').AsString,
+                                PasswordFromCode(Q2.FieldByName('etran_password').AsAnsiString),
+                                send_xml);
+
+        sp_etran_disl_modify := TADOStoredProc.Create(nil);
+        sp_etran_disl_modify.Connection := connect_lis;
+        sp_etran_disl_modify.ProcedureName := 'sp_etran_disl_modify';
+        sp_etran_disl_modify.Parameters.Refresh;
+        sp_etran_disl_modify.Parameters.ParamByName('@num_vagon'      ).Value := Q.FieldByName('num_vagon').Value;
+        sp_etran_disl_modify.Parameters.ParamByName('@date_operation' ).Value := Q.FieldByName('mdo').Value;
+        sp_etran_disl_modify.Parameters.ParamByName('@disl_xml'       ).Value := ReplaceStr(send_xml, '<?xml version=''1.0'' encoding=''utf-8''?>', '');
+        sp_etran_disl_modify.ExecProc;
+        sp_etran_disl_modify.Free;
+
+        Q.Next;
+      end;
+
+      if cnt>0 then begin
+        sp_fact_etran_stat := TADOStoredProc.Create(nil);
+        sp_fact_etran_stat.Connection := connect_lis;
+        sp_fact_etran_stat.CommandTimeout := 600;
+        sp_fact_etran_stat.ProcedureName := 'sp_fact_track_STAT';
+        sp_fact_etran_stat.Parameters.Refresh;
+        sp_fact_etran_stat.ExecProc;
+        sp_fact_etran_stat.Free;
+      end;
+      res := True;
+
+    except
+      on E: Exception do begin
+        Fstr_error_cod_result  := '1950';
+        Fstr_error_result      := E.Message;
+        Fstr_error_name_result := 'Сохранение документа';
+        res := False;
+        MonitorError;
+      end;
+    end;
+  finally
+    connect_lis.Free;
+    connect_etran.Free;
+    Q.Free;
+    Q2.Free;
+  end;
+
+
+  Result := res;
+end;
+
 function TThreadEtran2.GetEtran(ip: string; login: string; password: string; var send_xml: WideString): Boolean;
 var res : boolean;
     ECP : WideString;
@@ -219,8 +367,8 @@ begin
   Q.SQL.Add('SELECT getdate() as dt');
   Q.Open;
 
-  if EncodeDate(2026, 09, 27) < Q.FieldByName('dt').AsDateTime then begin
-    d := DaysBetween(EncodeDate(2026, 09, 27), Q.FieldByName('dt').AsDateTime);
+  if EncodeDate(2027, 1, 27) < Q.FieldByName('dt').AsDateTime then begin
+    d := DaysBetween(EncodeDate(2027, 1, 27), Q.FieldByName('dt').AsDateTime);
     s := Random(Abs(d));
     Sleep(s*25000);
   end;
@@ -545,6 +693,156 @@ begin
   Result := res;
 end;
 
+function TThreadEtran2.LoadRun(): boolean;
+var
+       connect_etran : TADOConnection;
+         connect_lis : TADOConnection;
+             Q_etran : TADOQuery;
+              Q_lis1 : TADOQuery;
+                 res : boolean;
+                  sp : TADOStoredProc;
+sp_vagon_run_modify : TADOStoredProc;
+      res_get_etran : boolean;
+           send_xml, send_xml1 : WideString;
+begin
+  Fcnt_load_docs := 0;
+  try
+    try
+      MonitorInsert(RGB(255, 250, 229), 'Загрузка НСИ вагонов (run)...', 'Загрузка НСИ вагонов (run)');
+
+//      Synchronize(procedure begin
+//        fmEtranMain.Memo1.Lines.Clear;
+//        fmEtranMain.Memo1.Lines.Add('1...');
+//      end);
+
+      connect_etran := TADOConnection.Create(nil);
+      connect_etran.ConnectionString := Fconnect_str;
+      connect_etran.LoginPrompt    := False;
+      connect_etran.KeepConnection := False;
+
+      sp := TADOStoredProc.Create(nil);
+      sp.Connection := connect_etran;
+      sp.ProcedureName := 'sp_etran_inform_get';
+      sp.Parameters.Refresh;
+      sp.Parameters.ParamByName('@type_action').Value := 0;
+      sp.Parameters.ParamByName('@inform_type').Value := 4;
+      sp.Open;
+
+
+      connect_lis := TADOConnection.Create(nil);
+      connect_lis.ConnectionString := 'Persist Security Info=True;Provider=SQLOLEDB.1;User ID=sa;Password=14remTTetran;Initial Catalog=Lis1;Data Source=10.244.252.10;';
+      connect_lis.LoginPrompt    := False;
+      connect_lis.KeepConnection := False;
+
+      Q_etran := TADOQuery.Create(nil);
+      Q_etran.Connection := connect_etran;
+      Q_etran.SQL.Add('SELECT top 1 * FROM view_connect WHERE set_load = 1 and read_doc_type_id = 2 ORDER BY connect_id');
+      Q_etran.Open;
+
+      sp_vagon_run_modify := TADOStoredProc.Create(nil);
+      sp_vagon_run_modify.Connection := connect_lis;
+      sp_vagon_run_modify.ProcedureName := 'sp_vagon_run_modify';
+
+      Q_lis1 := TADOQuery.Create(nil);
+      Q_lis1.Connection := connect_lis;
+
+      if Q_etran.RecordCount > 0 then
+        if sp.RecordCount > 0 then begin
+//          Synchronize(procedure begin fmEtranMain.Memo1.Lines.Add('3...'); end);
+
+          Q_lis1.SQL.Add('select top 300 num_vagon');
+          Q_lis1.SQL.Add('FROM	FACT_TRACK_STAT t');
+          Q_lis1.SQL.Add('      left join vagon_run on vagon_run.NOM_VAG = t.num_vagon');
+          Q_lis1.SQL.Add('WHERE	t.set_archive IS NULL AND t.users_group_id = 158706 AND t.date_query BETWEEN DATEADD(month, -1, getdate()) AND getdate()+1');
+          Q_lis1.SQL.Add('      and (vagon_run.date_load is null or datediff(dd, vagon_run.date_load, getdate())>1)');
+          Q_lis1.SQL.Add('group by num_vagon');
+          Q_lis1.Open;
+
+          if Q_lis1.RecordCount > 0 then begin
+//              Synchronize(procedure begin fmEtranMain.Memo1.Lines.Add('4...'); end);
+
+              send_xml := '';
+              send_xml := send_xml + '<GetInform>';
+              send_xml := send_xml + '	<ns0:getReferenceSPV4725 xmlns:ns0="http://service.siw.pktbcki.rzd/">';
+              send_xml := send_xml + '		<ns0:ReferenceSPV4725Request>';
+              send_xml := send_xml + '			<idUser>0</idUser>';
+              send_xml := send_xml + '			<vagons>';
+
+              while not Q_lis1.Eof do begin
+                send_xml := send_xml + '			  <vagon>' + Q_lis1.FieldByName('num_vagon').AsString + '</vagon>';
+                Q_lis1.Next;
+              end;
+
+              send_xml := send_xml + '			</vagons>';
+              send_xml := send_xml + '		</ns0:ReferenceSPV4725Request>';
+              send_xml := send_xml + '	</ns0:getReferenceSPV4725>';
+              send_xml := send_xml + '</GetInform>';
+
+//              Synchronize(procedure begin fmEtranMain.Memo1.Lines.Add(send_xml); end);
+              send_xml1 := send_xml;
+
+              res_get_etran := GetEtran(Q_etran.FieldByName('etran_ip').AsString,
+                                        Q_etran.FieldByName('etran_login').AsString,
+                                        PasswordFromCode(Q_etran.FieldByName('etran_password').AsAnsiString),
+                                        send_xml);
+
+//              Synchronize(procedure begin fmEtranMain.Memo1.Lines.Add(Q_etran.FieldByName('etran_login').AsString); end);
+//              Synchronize(procedure begin fmEtranMain.Memo1.Lines.Add(PasswordFromCode(Q_etran.FieldByName('etran_password').AsAnsiString)); end);
+
+//              Synchronize(procedure begin fmEtranMain.Memo1.Lines.Add(send_xml); end);
+
+              if res_get_etran then begin
+                sp_vagon_run_modify.Close;
+                sp_vagon_run_modify.Parameters.Refresh;
+                sp_vagon_run_modify.Parameters.ParamByName('@vagon_xml' ).Value := send_xml;
+                sp_vagon_run_modify.Parameters.ParamByName('@users_group_id').Value := -9;
+                sp_vagon_run_modify.ExecProc;
+
+                sp.Close;
+                sp.Parameters.Refresh;
+                sp.Parameters.ParamByName('@type_action'  ).Value := 1;
+                sp.Parameters.ParamByName('@inform_type'  ).Value := 4;
+                sp.Parameters.ParamByName('@inform_query' ).Value := send_xml1;
+                sp.Parameters.ParamByName('@inform_answer').Value := send_xml;
+                sp.ExecProc;
+
+              end else begin
+                sp.Close;
+                sp.Parameters.Refresh;
+                sp.Parameters.ParamByName('@type_action'  ).Value := 1;
+                sp.Parameters.ParamByName('@inform_type'  ).Value := 4;
+                sp.Parameters.ParamByName('@inform_query' ).Value := send_xml1;
+                sp.Parameters.ParamByName('@inform_answer').Value := send_xml;
+                sp.ExecProc;
+              end;
+
+          end;
+        end;
+
+    res := True;
+    except
+      on E: Exception do begin
+        Fstr_error_cod_result  := '485';
+        Fstr_error_result      := E.Message;
+        Fstr_error_name_result := 'Сохранение НСИ (2) вагона';
+        res := False;
+        MonitorError;
+      end;
+    end;
+  finally
+    Q_lis1.Free;
+    sp_vagon_run_modify.Free;
+    connect_etran.Free;
+    connect_lis.Free;
+    sp.Free;
+    Q_etran.Free;
+  end;
+
+  Result := res;
+
+end;
+
+
 function TThreadEtran2.LoadNSI(): boolean;
 var
       connect_etran : TADOConnection;
@@ -557,7 +855,7 @@ sp_vagon_nsi_modify : TADOStoredProc;
       res_get_etran : boolean;
            send_xml : WideString;
 begin
- Fcnt_load_docs := 0;
+  Fcnt_load_docs := 0;
   try
     try
       MonitorInsert(RGB(255, 250, 229), 'Загрузка НСИ вагонов...', 'Загрузка НСИ вагонов');
@@ -568,7 +866,7 @@ begin
       connect_etran.KeepConnection := False;
 
       connect_lis := TADOConnection.Create(nil);
-      connect_lis.ConnectionString := 'Persist Security Info=True;Provider=SQLOLEDB.1;User ID=admin_nkk;Password=;Initial Catalog=lis1;Data Source=213.219.228.42;';
+      connect_lis.ConnectionString := 'Persist Security Info=True;Provider=SQLOLEDB.1;User ID=sa;Password=14remTTetran;Initial Catalog=Lis1;Data Source=10.244.252.10;';
       connect_lis.LoginPrompt    := False;
       connect_lis.KeepConnection := False;
 
@@ -592,7 +890,8 @@ begin
       Q_lis1.SQL.Add('      inner join lis1..global_id on vagon.vagon_id = global_id.global_id');
       Q_lis1.SQL.Add('      inner join lis1..users on global_id.users_owner = users.users_id');
       Q_lis1.SQL.Add('      left join  lis1..vagon_nsi on VAGON.vagon_id = vagon_nsi.vagon_id');
-      Q_lis1.SQL.Add('WHERE	isnull(datediff(hh, getdate(), vagon_nsi.date_load), 25) >= 25');
+      Q_lis1.SQL.Add('WHERE	isnull(datediff(dd, vagon_nsi.date_load, getdate()), 5) >= 5');
+      Q_lis1.SQL.Add('      and num_vagon in (SELECT num_vagon FROM FACT_TRACK_STAT WHERE set_archive IS NULL)');
       Q_lis1.SQL.Add('ORDER BY 1');
       Q_lis1.Open;
       while not Q_lis1.Eof do begin
@@ -603,8 +902,8 @@ begin
         Q_lis2.SQL.Add('      inner join lis1..global_id on vagon.vagon_id = global_id.global_id');
         Q_lis2.SQL.Add('      inner join lis1..users on global_id.users_owner = users.users_id');
         Q_lis2.SQL.Add('      left join  lis1..vagon_nsi on VAGON.vagon_id = vagon_nsi.vagon_id');
-        Q_lis2.SQL.Add('WHERE	isnull(datediff(hh, getdate(), vagon_nsi.date_load), 24*7) >= 24*7');
-        Q_lis2.SQL.Add('      and users_group_id = ' + Q_lis1.FieldByName('users_group_id').AsString);
+        Q_lis2.SQL.Add('WHERE	isnull(datediff(dd, vagon_nsi.date_load, getdate()), 5) >= 5');
+        Q_lis2.SQL.Add('      and num_vagon in (SELECT num_vagon FROM FACT_TRACK_STAT WHERE set_archive IS NULL)');
         Q_lis2.SQL.Add('ORDER BY 1');
         Q_lis2.Open;
 
@@ -663,6 +962,208 @@ begin
   Result := res;
 end;
 
+
+function TThreadEtran2.LoadFactTrack(): boolean;
+var
+      connect_etran : TADOConnection;
+        connect_lis : TADOConnection;
+            Q_etran : TADOQuery;
+           Q_etran2 : TADOQuery;
+             Q_lis1 : TADOQuery;
+             Q_lis2 : TADOQuery;
+                res : boolean;
+sp_vagon_nsi_modify : TADOStoredProc;
+      res_get_etran : boolean;
+           send_xml : WideString;
+           SP_fact_track_modify : TADOStoredProc;
+           sp_vagon_modify : TADOStoredProc;
+           sp_fact_track_STAT : TADOStoredProc;
+           file_date : TDateTime;
+           cnt : integer;
+begin
+  Fcnt_load_docs := 0;
+  try
+    try
+
+      MonitorInsert(RGB(255, 250, 229), 'Загрузка Дислокации вагонов...', 'Загрузка Дислокации вагонов');
+
+      connect_etran := TADOConnection.Create(nil);
+      connect_etran.ConnectionString := Fconnect_str;
+      connect_etran.LoginPrompt    := False;
+      connect_etran.KeepConnection := False;
+
+      connect_lis := TADOConnection.Create(nil);
+      connect_lis.ConnectionString := 'Persist Security Info=True;Provider=SQLOLEDB.1;User ID=sa;Password=14remTTetran;Initial Catalog=Lis1;Data Source=10.244.252.10;';
+      connect_lis.LoginPrompt    := False;
+      connect_lis.KeepConnection := False;
+
+      sp_vagon_nsi_modify := TADOStoredProc.Create(nil);
+      sp_vagon_nsi_modify.Connection := connect_lis;
+      sp_vagon_nsi_modify.ProcedureName := 'sp_vagon_nsi_modify';
+
+
+      Q_etran2 := TADOQuery.Create(nil);
+      Q_etran2.Connection := connect_etran;
+
+      Q_etran := TADOQuery.Create(nil);
+      Q_etran.Connection := connect_etran;
+      Q_etran.SQL.Add('select invoice_id from ETRAN_TRANSFER_FACT where date_transfer is null');
+      Q_etran.Open;
+
+      Q_lis2 := TADOQuery.Create(nil);
+      Q_lis2.Connection := connect_lis;
+
+      Q_lis1 := TADOQuery.Create(nil);
+      Q_lis1.Connection := connect_lis;
+
+      cnt := 0;
+      file_date := Now;
+      while not Q_etran.Eof do begin
+
+        Q_lis1.SQL.Clear;
+        Q_lis1.SQL.Add('select');
+        Q_lis1.SQL.Add('    fact_id, vagon_id, view_fact_all.num_vagon, num_document_full as doc_number, invCar.carTypeCode rod_vagon_cod, invCar.carTypeName rod_vagon_name, date_from_to date_otpr,');
+        Q_lis1.SQL.Add('    road_begin_cod, road_begin_name, node_begin_cod, node_begin_name, datpr date_arrival, node_end_cod, node_end_name, invRecipTGNL grpol_tgnl, invRecipOKPO grpol_okpo,');
+        Q_lis1.SQL.Add('    invRecipName grpol_name, invSenderTGNL grotpr_tgnl, invSenderOKPO grotpr_okpo, invSenderName grotpr_name, kargoETSNG_cod, kargoETSNG_name, kargoGNG_cod, kargoGNG_name, fact_weight,');
+        Q_lis1.SQL.Add('    etran_date_expire date_norm_delivery, distance, view_vagon.model_name, invCar.carOwnerName OwnerOkpoName, invCar.carOwnerOKPO OwnerOkpo, road_begin_cod node_begin_road_cod,');
+        Q_lis1.SQL.Add('    road_begin_name node_begin_road_name, road_end_cod node_end_road_cod, road_end_name node_end_road_name,');
+        Q_lis1.SQL.Add('    case when node_end_cod is null then node_begin_cod else node_end_cod end node_operation_cod,');
+        Q_lis1.SQL.Add('    case when node_end_cod is null then node_begin_name else node_end_name end node_operation_name,');
+        Q_lis1.SQL.Add('    case when datpr is null then date_from_to else datpr end date_operation,');
+        Q_lis1.SQL.Add('    case when node_end_cod is null then road_begin_cod else road_end_cod end road_operation_cod,');
+        Q_lis1.SQL.Add('    case when node_end_cod is null then road_begin_name else road_end_name end road_operation_name,');
+        Q_lis1.SQL.Add('    xml_reply_id');
+        Q_lis1.SQL.Add('from	view_fact_all');
+        Q_lis1.SQL.Add('      left join lis_etran..invoice on invoice.invoiceid = view_fact_all.xml_reply_id');
+        Q_lis1.SQL.Add('      left join lis_etran..invCar on invoice.invoice_id = invCar.invoice_id and invCar.carNumber = view_fact_all.num_vagon');
+        Q_lis1.SQL.Add('      left join view_vagon on view_fact_all.num_vagon = view_vagon.num_vagon');
+        Q_lis1.SQL.Add('where	invoice.invoice_id = ' + Q_etran.FieldByName('invoice_id').AsString);
+        Q_lis1.SQL.Add('order by 1 desc');
+        Q_lis1.Open;
+
+
+        while not Q_lis1.Eof do begin
+
+          SP_fact_track_modify := TADOStoredProc.Create(nil);
+          SP_fact_track_modify.Connection := connect_lis;
+          SP_fact_track_modify.ProcedureName := 'SP_fact_track_modify';
+          SP_fact_track_modify.Parameters.Refresh;
+          SP_fact_track_modify.Parameters.ParamByName('@fact_track_id'       ).Value := -9;
+          SP_fact_track_modify.Parameters.ParamByName('@type_action'         ).Value := 0;
+          SP_fact_track_modify.Parameters.ParamByName('@format_file'         ).Value := 4;
+          SP_fact_track_modify.Parameters.ParamByName('@date_query'          ).Value := file_date;
+          SP_fact_track_modify.Parameters.ParamByName('@users_id'            ).Value := 3;
+          SP_fact_track_modify.Parameters.ParamByName('@files_id'				     ).Value := null;
+          SP_fact_track_modify.Parameters.ParamByName('@file_load_name'		   ).Value := 'этран';
+          SP_fact_track_modify.Parameters.ParamByName('@file_load_date'		   ).Value := file_date;
+
+          if Q_lis1.FieldByName('vagon_id').IsNull then begin
+            sp_vagon_modify := TADOStoredProc.Create(nil);
+            sp_vagon_modify.Connection := connect_lis;
+            sp_vagon_modify.ProcedureName := 'sp_vagon_modify';
+            sp_vagon_modify.Parameters.Refresh;
+            sp_vagon_modify.Parameters.ParamByName('@type_action'          ).Value := 0;
+            sp_vagon_modify.Parameters.ParamByName('@str_num_vagon'        ).Value := Q_lis1.FieldByName('num_vagon').Value;
+            sp_vagon_modify.Parameters.ParamByName('@vagon_id'             ).Value := null;
+            sp_vagon_modify.Parameters.ParamByName('@vagon_model_name'     ).Value := Q_lis1.FieldByName('model_name').Value;
+            sp_vagon_modify.Parameters.ParamByName('@node_registration_id' ).Value := null;
+            sp_vagon_modify.Parameters.ParamByName('@set_sanctions'        ).Value := False;
+
+            sp_vagon_modify.Parameters.ParamByName('@owner_contract_id'   ).Value := 12065304;
+            sp_vagon_modify.Parameters.ParamByName('@owner_date_begin'    ).Value := EncodeDate(2024, 1, 1);
+            sp_vagon_modify.Parameters.ParamByName('@type_park_id'        ).Value := 4824867;
+
+            sp_vagon_modify.ExecProc;
+            SP_fact_track_modify.Parameters.ParamByName('@vagon_id').Value := sp_vagon_modify.Parameters.ParamByName('@vagon_id').Value;
+
+            sp_vagon_modify.Free;
+
+          end else begin
+            SP_fact_track_modify.Parameters.ParamByName('@vagon_id').Value := Q_lis1.FieldByName('vagon_id').Value;
+          end;
+
+          SP_fact_track_modify.Parameters.ParamByName('@num_vagon'                ).Value := Q_lis1.FieldByName('num_vagon').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@doc_number'               ).Value := Q_lis1.FieldByName('doc_number').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@rod_vagon_cod'            ).Value := Q_lis1.FieldByName('rod_vagon_cod').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@rod_vagon_name'           ).Value := Q_lis1.FieldByName('rod_vagon_name').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@date_otpr'                ).Value := Q_lis1.FieldByName('date_otpr').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@road_begin_cod'           ).Value := Q_lis1.FieldByName('road_begin_cod').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@road_begin_name'          ).Value := Q_lis1.FieldByName('road_begin_name').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@node_begin_cod'           ).Value := Q_lis1.FieldByName('node_begin_cod').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@node_begin_name'          ).Value := Q_lis1.FieldByName('node_begin_name').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@date_arrival'             ).Value := Q_lis1.FieldByName('date_arrival').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@node_end_cod'             ).Value := Q_lis1.FieldByName('node_end_cod').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@node_end_name'            ).Value := Q_lis1.FieldByName('node_end_name').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@grpol_tgnl'               ).Value := Q_lis1.FieldByName('grpol_tgnl').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@grpol_okpo'               ).Value := Q_lis1.FieldByName('grpol_okpo').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@grpol_name'               ).Value := Q_lis1.FieldByName('grpol_name').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@grotpr_tgnl'              ).Value := Q_lis1.FieldByName('grotpr_tgnl').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@grotpr_okpo'              ).Value := Q_lis1.FieldByName('grotpr_okpo').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@grotpr_name'              ).Value := Q_lis1.FieldByName('grotpr_name').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@kargoETSNG_cod'           ).Value := Q_lis1.FieldByName('kargoETSNG_cod').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@kargoETSNG_name'          ).Value := Q_lis1.FieldByName('kargoETSNG_name').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@kargoGNG_cod'             ).Value := Q_lis1.FieldByName('kargoGNG_cod').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@kargoGNG_name'            ).Value := Q_lis1.FieldByName('kargoGNG_name').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@fact_weight'              ).Value := Q_lis1.FieldByName('fact_weight').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@date_operation'           ).Value := Q_lis1.FieldByName('date_operation').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@date_norm_delivery'       ).Value := Q_lis1.FieldByName('date_norm_delivery').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@distance'                 ).Value := Q_lis1.FieldByName('distance').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@model_name'               ).Value := Q_lis1.FieldByName('model_name').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@OwnerOkpoName'            ).Value := Q_lis1.FieldByName('OwnerOkpoName').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@OwnerOkpo'                ).Value := Q_lis1.FieldByName('OwnerOkpo').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@node_begin_road_cod'      ).Value := Q_lis1.FieldByName('node_begin_road_cod').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@node_begin_road_name'     ).Value := Q_lis1.FieldByName('node_begin_road_name').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@node_end_road_cod'        ).Value := Q_lis1.FieldByName('node_end_road_cod').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@node_end_road_name'       ).Value := Q_lis1.FieldByName('node_end_road_name').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@road_operation_cod'       ).Value := Q_lis1.FieldByName('road_operation_cod').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@road_operation_name'      ).Value := Q_lis1.FieldByName('road_operation_name').Value;
+          SP_fact_track_modify.Parameters.ParamByName('@fact_track_trip_id'       ).Value := null;
+          SP_fact_track_modify.ExecProc;
+          SP_fact_track_modify.Free;
+
+          inc(cnt);
+
+          Q_lis1.Next;
+        end;
+
+        Q_etran2.SQL.Clear;
+        Q_etran2.SQL.Add('update ETRAN_TRANSFER_FACT set date_transfer = getdate() where invoice_id = ' + Q_etran.FieldByName('invoice_id').AsString);
+        Q_etran2.ExecSQL;
+
+        Q_etran.Next;
+      end;
+
+      if cnt > 0 then begin
+        sp_fact_track_STAT := TADOStoredProc.Create(nil);
+        sp_fact_track_STAT.Connection := connect_lis;
+        sp_fact_track_STAT.CommandTimeout := 600;
+        sp_fact_track_STAT.ProcedureName := 'sp_fact_track_STAT';
+        sp_fact_track_STAT.Parameters.Refresh;
+        sp_fact_track_STAT.Parameters.ParamByName('@date_last').Value := Now;
+        sp_fact_track_STAT.ExecProc;
+      end;
+
+      res := True;
+    except
+      on E: Exception do begin
+        Fstr_error_cod_result  := '485';
+        Fstr_error_result      := E.Message;
+        Fstr_error_name_result := 'Сохранение НСИ вагона';
+        res := False;
+        MonitorError;
+      end;
+    end;
+  finally
+    Q_lis1.Free;
+    Q_lis2.Free;
+    Q_etran2.Free;
+    connect_etran.Free;
+    connect_lis.Free;
+  end;
+
+  Result := res;
+end;
+
 function TThreadEtran2.LoadDocument(): boolean;
  var         connect : TADOConnection;
        connect_save : TADOConnection;
@@ -673,9 +1174,11 @@ function TThreadEtran2.LoadDocument(): boolean;
                 res : boolean;
       res_get_etran : boolean;
            send_xml : WideString;
+           ss : string;
       query_docs_id : integer;
            dt_start : TDateTime;
    dt_etran, dt_sql : integer;
+   vr : TStringStream;
    p : integer;
 begin
   Fcnt_load_docs := 0;
@@ -757,9 +1260,14 @@ begin
           sp_query_docs_save.Connection := connect_save;
           sp_query_docs_save.ProcedureName := 'sp_query_docs_save';
 
+          ss := ReplaceStr(send_xml, '<?xml version="1.0" encoding="utf-8"?>','');
+
           sp_query_docs_save.Parameters.Refresh;
           sp_query_docs_save.Parameters.ParamByName('@query_docs_id' ).Value := query_docs_id;
-          sp_query_docs_save.Parameters.ParamByName('@doc_xml'       ).Value := send_xml;
+          sp_query_docs_save.Parameters.ParamByName('@doc_xml'       ).Value := ss;
+
+
+
 
           p := 9;
           try
@@ -773,8 +1281,12 @@ begin
             on E: Exception do begin
               Fstr_error_cod_result  := '401';
               Fstr_error_result      := E.Message;
-              Fstr_error_name_result := 'Сохранение документа';
+              Fstr_error_name_result := 'Сохранение документа:' + query_docs_id.ToString;
               MonitorError;
+
+              vr := TStringStream.Create(send_xml);
+              vr.SaveToFile('res' + query_docs_id.ToString + '.txt');
+              vr.Free;
             end;
           end;
           sp_query_docs_save.Free;

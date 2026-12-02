@@ -230,6 +230,10 @@
             <Form>fmVagonTech</Form>
             <FormType>dfm</FormType>
         </DCCReference>
+        <DCCReference Include="VagonRun.pas">
+            <Form>fmVagonRun</Form>
+            <FormType>dfm</FormType>
+        </DCCReference>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>
